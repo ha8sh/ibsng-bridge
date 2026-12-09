@@ -51,7 +51,7 @@ def recipe(group: str) -> dict:
                   "lowercase": False},
         "values": {"unlimited_traffic": "zero", "never_expires": "zero",
                    "on": "active", "off": "disabled"},
-        "secret": {"length": 3, "chars": "0-9"},
+        "secret": {"length": 4, "chars": "0-9"},
         "requests": {
             "create": req("POST", "/users", body_create),
             "get": req("GET", "/users/{{username}}"),

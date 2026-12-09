@@ -21,7 +21,7 @@
     "off": "disabled"
   },
   "secret": {
-    "length": 3,
+    "length": 4,
     "chars": "0-9"
   },
   "requests": {
