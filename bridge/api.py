@@ -95,7 +95,13 @@ class Api:
             if len(parts) == 2:
                 if method == "GET":
                     rec = svc.store.get_user(username)
-                    if rec and rec.get("source") == "adopted":
+                    if rec is None:
+                        # The registry is the shop's source of truth:
+                        # an IBSng user the bridge does not manage is
+                        # "not found" here, so a name check in the shop
+                        # cannot mistake it for a managed service.
+                        return 404, {"detail": "user not found"}
+                    if rec.get("source") == "adopted":
                         # An adopted-but-unclaimed user must look
                         # "not taken" to the shop: AmoBot checks the
                         # requested name here before delivery and
