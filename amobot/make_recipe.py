@@ -74,6 +74,7 @@ def recipe(group: str) -> dict:
             "limit": {"path": "traffic_bytes", "unit": "bytes"},
             "expire": {"path": "expire_unix", "unit": "unix"},
             "enabled": {"path": "status", "on": ["active"]},
+            "online": {"path": "online_at", "unit": "unix"},
             "credentials": {"username": "username",
                             "password": "password"},
         },

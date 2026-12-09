@@ -265,6 +265,12 @@ class Panel:
             locked = bool(info and info["locked"])
             status = ("<span class='bad'>قفل</span>" if locked
                       else "<span class='ok'>فعال</span>")
+            uinfo = usage.get(name, {})
+            if uinfo.get("online"):
+                sess = int(uinfo.get("sessions") or 0)
+                status += " · <span class='ok'>آنلاین</span>"
+                if sess > 1:
+                    status += f" ({sess} سشن)"
             src = {"quota": " (سقف حجم)", "shop": " (فروشگاه)",
                    "panel": " (پنل)"}.get(rec.get("lock_source", ""), "")
 
@@ -288,8 +294,15 @@ class Panel:
                 f"<td>{fmt_bytes(used) if used is not None else '<span class=muted>؟</span>'}</td>"
                 f"<td>{fmt_ts(rec.get('expire_unix', 0)) if rec.get('expire_unix') else 'بدون پایان'}</td>"
                 f"<td>{status}{src}</td><td>{actions}</td></tr>")
+        online_line = ""
+        if all_usage and all_usage.get("online_known"):
+            online_line = (
+                f"<p class='muted'>آنلاین‌ها: "
+                f"{all_usage.get('online_users', 0)} کاربر، "
+                f"{all_usage.get('online_sessions', 0)} سشن</p>")
         body = f"""
 <div class='card'><h2>کاربرهای ساخته‌شده با بریج</h2>
+{online_line}
 <table><tr><th>نام کاربری</th><th>رمز</th><th>گروه</th><th>سقف</th>
 <th>مصرف</th><th>پایان</th><th>وضعیت</th><th>عملیات</th></tr>
 {rows or "<tr><td colspan='8' class='muted'>هنوز کاربری نیست.</td></tr>"}

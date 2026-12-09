@@ -262,6 +262,14 @@ class Service:
             raise NotFound("user not found")
         usage = self.agent().get_usage(username) or {}
         used = usage.get("used_bytes")
+        # Live online state comes from the agent's occtl feed when it
+        # is available; IBSng's own online flag is only a fallback (it
+        # misses users whose sessions IBSng did not register).
+        online = bool(info and info["online"])
+        sessions = 0
+        if usage.get("online_known"):
+            online = bool(usage.get("online"))
+            sessions = int(usage.get("sessions") or 0)
         locked = bool(info and info["locked"])
         lock_source = (record or {}).get("lock_source", "")
         expire = (record or {}).get("expire_unix", 0)
@@ -288,7 +296,9 @@ class Service:
             "locked": locked,
             "lock_reason": (info or {}).get("lock_reason"),
             "lock_source": lock_source,
-            "online": bool((info or {}).get("online")),
+            "online": online,
+            "online_at": int(time.time()) if online else 0,
+            "sessions": sessions,
             "first_login": (info or {}).get("first_login"),
             "telegram_id": (record or {}).get("telegram_id", ""),
             "comment": (record or {}).get("comment", ""),

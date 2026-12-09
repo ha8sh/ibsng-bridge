@@ -159,6 +159,10 @@
         "active"
       ]
     },
+    "online": {
+      "path": "online_at",
+      "unit": "unix"
+    },
     "credentials": {
       "username": "username",
       "password": "password"

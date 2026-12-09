@@ -1,0 +1,198 @@
+{
+  "version": 1,
+  "auth": {
+    "mode": "token",
+    "token": {
+      "in": "header",
+      "name": "Authorization",
+      "value": "Bearer {{token}}"
+    }
+  },
+  "names": {
+    "min": 3,
+    "max": 32,
+    "chars": "a-zA-Z0-9_",
+    "lowercase": false
+  },
+  "values": {
+    "unlimited_traffic": "zero",
+    "never_expires": "zero",
+    "on": "active",
+    "off": "disabled"
+  },
+  "secret": {
+    "length": 4,
+    "chars": "0-9"
+  },
+  "requests": {
+    "create": {
+      "method": "POST",
+      "path": "/users",
+      "query": [],
+      "headers": [],
+      "body": {
+        "type": "json",
+        "json": "{\"username\": \"{{username}}\", \"password\": \"{{secret}}\", \"group_name\": \"custom-panel-1M-25G.json\", \"traffic_bytes\": \"{{traffic_bytes}}\", \"expire_unix\": \"{{expire_unix}}\", \"telegram_id\": \"{{telegram_id}}\", \"comment\": \"{{comment}}\", \"status\": \"{{status}}\"}",
+        "form": []
+      }
+    },
+    "get": {
+      "method": "GET",
+      "path": "/users/{{username}}",
+      "query": [],
+      "headers": [],
+      "body": {
+        "type": "none",
+        "json": "",
+        "form": []
+      }
+    },
+    "update": {
+      "method": "PUT",
+      "path": "/users/{{username}}",
+      "query": [],
+      "headers": [],
+      "body": {
+        "type": "json",
+        "json": "{\"traffic_bytes\": \"{{traffic_bytes}}\", \"expire_unix\": \"{{expire_unix}}\", \"status\": \"{{status}}\", \"comment\": \"{{comment}}\"}",
+        "form": []
+      }
+    },
+    "delete": {
+      "method": "DELETE",
+      "path": "/users/{{username}}",
+      "query": [],
+      "headers": [],
+      "body": {
+        "type": "none",
+        "json": "",
+        "form": []
+      }
+    },
+    "enable": {
+      "method": "POST",
+      "path": "/users/{{username}}/enable",
+      "query": [],
+      "headers": [],
+      "body": {
+        "type": "none",
+        "json": "",
+        "form": []
+      }
+    },
+    "disable": {
+      "method": "POST",
+      "path": "/users/{{username}}/disable",
+      "query": [],
+      "headers": [],
+      "body": {
+        "type": "none",
+        "json": "",
+        "form": []
+      }
+    },
+    "reset": {
+      "method": "POST",
+      "path": "/users/{{username}}/reset-usage",
+      "query": [],
+      "headers": [],
+      "body": {
+        "type": "none",
+        "json": "",
+        "form": []
+      }
+    },
+    "rotate": {
+      "method": "POST",
+      "path": "/users/{{username}}/rotate",
+      "query": [],
+      "headers": [],
+      "body": {
+        "type": "json",
+        "json": "{\"password\": \"{{secret}}\"}",
+        "form": []
+      }
+    },
+    "list": {
+      "method": "GET",
+      "path": "/users",
+      "query": [],
+      "headers": [],
+      "body": {
+        "type": "none",
+        "json": "",
+        "form": []
+      }
+    },
+    "balance": {
+      "method": "GET",
+      "path": "/balance",
+      "query": [],
+      "headers": [],
+      "body": {
+        "type": "none",
+        "json": "",
+        "form": []
+      }
+    }
+  },
+  "user": {
+    "root": "",
+    "many": false,
+    "name": "username",
+    "id": "id",
+    "used": {
+      "path": "used_bytes",
+      "unit": "bytes"
+    },
+    "limit": {
+      "path": "traffic_bytes",
+      "unit": "bytes"
+    },
+    "expire": {
+      "path": "expire_unix",
+      "unit": "unix"
+    },
+    "enabled": {
+      "path": "status",
+      "on": [
+        "active"
+      ]
+    },
+    "online": {
+      "path": "online_at",
+      "unit": "unix"
+    },
+    "credentials": {
+      "username": "username",
+      "password": "password"
+    }
+  },
+  "list": {
+    "items": "users",
+    "total": "total"
+  },
+  "balance": {
+    "available": "deposit"
+  },
+  "errors": {
+    "not_found": {
+      "status": [
+        404
+      ],
+      "path": "detail",
+      "contains": "user not found"
+    },
+    "taken": {
+      "status": [
+        409
+      ]
+    },
+    "no_credit": {
+      "status": [
+        403
+      ]
+    },
+    "message": "detail"
+  }
+}

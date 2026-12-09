@@ -30,6 +30,7 @@ Python 3 standard library only.
 import json
 import os
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -56,6 +57,40 @@ _lock = threading.RLock()
 _state = {"totals": {}, "pos": 0, "inode": 0}
 _caps = {}
 _cache = {"t": 0.0, "totals": {}}
+
+OCCTL_CONTAINERS = CFG.get("occtl_containers", ["ocservtu", "ocservtu2"])
+_online_cache = {"t": 0.0, "map": None}
+
+
+def _occtl_sessions():
+    """{username: live session count} from occtl, or None when occtl
+    cannot be read at all (callers then treat online state as unknown).
+
+    The connected-users list is real-time even though ocserv's byte
+    counters only land on disconnect, so this is the one live signal
+    ocserv gives. Cached for 20 seconds.
+    """
+    now = time.time()
+    if _online_cache["map"] is not None and now - _online_cache["t"] < 20:
+        return _online_cache["map"]
+    counts = {}
+    ok = False
+    for container in OCCTL_CONTAINERS:
+        try:
+            out = subprocess.run(
+                ["docker", "exec", container, "occtl", "-j", "show",
+                 "users"], capture_output=True, text=True, timeout=10)
+            sessions = json.loads(out.stdout)
+        except Exception:
+            continue
+        ok = True
+        for s in sessions:
+            name = s.get("Username")
+            if name and name != "(none)" and s.get("State") == "connected":
+                counts[name] = counts.get(name, 0) + 1
+    result = counts if ok else None
+    _online_cache.update(t=now, map=result)
+    return result
 
 
 def _load_json(path, default):
@@ -275,19 +310,35 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(401, {"detail": "unauthorized"})
         totals = get_totals()
         caps = get_caps()
+        online = _occtl_sessions()
 
         if method == "GET" and parts == ["usage"]:
             users = {}
-            for name in set(totals) | set(caps):
-                users[name] = {"used_bytes": int(totals.get(name, 0)),
-                               "cap_bytes": caps.get(name)}
-            return self._send(200, {"users": users})
+            names = set(totals) | set(caps) | set(online or {})
+            for name in names:
+                entry = {"used_bytes": int(totals.get(name, 0)),
+                         "cap_bytes": caps.get(name)}
+                if online is not None:
+                    entry["online"] = name in online
+                    entry["sessions"] = int(online.get(name, 0))
+                users[name] = entry
+            return self._send(200, {
+                "users": users,
+                "online_known": online is not None,
+                "online_users": len(online) if online is not None else 0,
+                "online_sessions": (sum(online.values())
+                                    if online is not None else 0)})
         if method == "GET" and len(parts) == 2 and parts[0] == "usage":
             user = parts[1]
-            return self._send(200, {
+            body = {
                 "username": user,
                 "used_bytes": int(totals.get(user, 0)),
-                "cap_bytes": caps.get(user)})
+                "cap_bytes": caps.get(user),
+                "online_known": online is not None}
+            if online is not None:
+                body["online"] = user in online
+                body["sessions"] = int(online.get(user, 0))
+            return self._send(200, body)
         if method == "POST" and len(parts) == 2 and parts[0] == "caps":
             set_cap(parts[1], self._body().get("cap_bytes"))
             return self._send(200, {"ok": True})
