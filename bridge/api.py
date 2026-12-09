@@ -81,6 +81,10 @@ class Api:
             if method == "GET":
                 views = []
                 for rec in svc.store.list_users():
+                    if rec.get("source") == "adopted":
+                        # Unclaimed adopted users stay invisible to
+                        # the shop (see the single-read note below).
+                        continue
                     try:
                         views.append(svc.get_user_view(rec["username"]))
                     except NotFound:
@@ -90,6 +94,16 @@ class Api:
             username = parts[1]
             if len(parts) == 2:
                 if method == "GET":
+                    rec = svc.store.get_user(username)
+                    if rec and rec.get("source") == "adopted":
+                        # An adopted-but-unclaimed user must look
+                        # "not taken" to the shop: AmoBot checks the
+                        # requested name here before delivery and
+                        # falls back to its generated pattern when the
+                        # name exists. Hiding it lets the name through
+                        # to create, where the claim path attaches the
+                        # existing account instead of creating one.
+                        return 404, {"detail": "user not found"}
                     return 200, svc.get_user_view(username)
                 if method == "PUT":
                     view = svc.update_user(
