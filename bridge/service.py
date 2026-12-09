@@ -80,19 +80,26 @@ class Service:
             self._agent = None
 
     # -- helpers -----------------------------------------------------------
+    def _counter_start(self) -> int:
+        try:
+            return int(self.cfg.data["patterns"].get("counter_start", 1000))
+        except (TypeError, ValueError):
+            return 1000
+
     def _generate_username(self, telegram_id: str = "") -> str:
         pat = self.cfg.data["patterns"]["username"]
         for _ in range(8):
             name = patterns.render(
                 pat, telegram_id=telegram_id,
-                counter=self.store.next_counter())
+                counter=self.store.next_counter(start=self._counter_start()))
             if patterns.valid_username(name):
                 return name
         raise BridgeError("could not generate a valid username from pattern")
 
     def _generate_password(self) -> str:
         pat = self.cfg.data["patterns"]["password"]
-        return patterns.render(pat, counter=self.store.next_counter())
+        return patterns.render(
+            pat, counter=self.store.next_counter(start=self._counter_start()))
 
     @staticmethod
     def _days_from(expire_unix: int | None, expire_days: int | None) -> int:

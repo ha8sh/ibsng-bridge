@@ -106,11 +106,12 @@ class Store:
         return [dict(r) for r in rows]
 
     # -- kv (counters etc.) ---------------------------------------------------
-    def next_counter(self, key: str = "user_counter") -> int:
+    def next_counter(self, key: str = "user_counter",
+                     start: int = 1) -> int:
         with self._lock:
             row = self._conn.execute(
                 "SELECT value FROM kv WHERE key=?", (key,)).fetchone()
-            value = int(row["value"]) + 1 if row else 1
+            value = int(row["value"]) + 1 if row else int(start)
             self._conn.execute(
                 "INSERT INTO kv (key, value) VALUES (?, ?) "
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value",

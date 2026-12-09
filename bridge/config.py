@@ -34,8 +34,9 @@ DEFAULTS = {
     "patterns": {
         # Tokens: {random:N} {alpha:N} {digits:N} {chars:N}
         #         {telegram_id} {counter} / {counter:N} {date}
-        "username": "u{random:9}",
-        "password": "{chars:10}",
+        "username": "ping{counter}",
+        "password": "{digits:3}",
+        "counter_start": 1000,
     },
     "agent": {
         "url": "",      # e.g. http://10.0.0.3:18091 ; empty = no usage data
