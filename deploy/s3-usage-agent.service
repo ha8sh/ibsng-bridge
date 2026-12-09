@@ -1,0 +1,15 @@
+[Unit]
+Description=s3 usage agent (ocserv usage + caps API for amo-bridge)
+After=network.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/s3-usage-agent
+ExecStart=/usr/bin/python3 /opt/s3-usage-agent/agent.py /opt/s3-usage-agent/agent.json
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+data/
+config.json
+agent.json
+*.db

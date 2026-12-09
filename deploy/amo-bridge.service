@@ -1,0 +1,18 @@
+[Unit]
+Description=amo-bridge (AmoBot <-> IBSng bridge)
+After=network.target docker.service
+
+[Service]
+Type=simple
+User=amo-bridge
+WorkingDirectory=/opt/amo-bridge
+Environment=BRIDGE_HOME=/opt/amo-bridge/data
+ExecStart=/usr/bin/python3 -m bridge.app
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=full
+ReadWritePaths=/opt/amo-bridge/data
+
+[Install]
+WantedBy=multi-user.target

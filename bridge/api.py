@@ -1,0 +1,126 @@
+"""AmoBot-facing REST API.
+
+Auth: `Authorization: Bearer <api_token>` on every request.
+Errors are JSON {"detail": "..."} with a matching HTTP status, which is
+what the AmoBot custom-panel recipe matches on (404 user not found,
+409 name taken, 403 insufficient panel credit).
+
+Routes (base = the bridge address + /api):
+  POST   /users                     create user
+  GET    /users                     list users
+  GET    /users/{username}          read user
+  PUT    /users/{username}          update (cap / expiry / status / note)
+  DELETE /users/{username}          delete user
+  POST   /users/{username}/enable
+  POST   /users/{username}/disable
+  POST   /users/{username}/reset-usage
+  POST   /users/{username}/rotate   set a fresh password ({{secret}})
+  GET    /balance                   bridge admin deposit in IBSng
+"""
+from __future__ import annotations
+
+import hmac
+
+from .service import BridgeError, NotFound, Service
+
+
+def _enabled_from(body: dict):
+    if "enabled" in body:
+        return bool(body["enabled"])
+    if "status" in body:
+        return str(body["status"]).lower() not in ("disabled", "off",
+                                                   "false", "0")
+    return None
+
+
+class Api:
+    def __init__(self, service: Service):
+        self.svc = service
+
+    def authorized(self, headers) -> bool:
+        token = self.svc.cfg.data.get("api_token") or ""
+        if not token:
+            return False
+        auth = headers.get("Authorization", "")
+        given = auth[7:] if auth.lower().startswith("bearer ") else ""
+        if not given:
+            given = headers.get("X-Api-Token", "")
+        return hmac.compare_digest(given, token)
+
+    def handle(self, method: str, parts: list[str], body: dict):
+        """parts = path segments after /api. Returns (status, obj)."""
+        try:
+            return self._dispatch(method, parts, body or {})
+        except BridgeError as e:
+            return e.status, {"detail": e.detail}
+        except Exception as e:  # noqa: BLE001 - surface as 500 detail
+            return 500, {"detail": f"internal error: {type(e).__name__}"}
+
+    def _dispatch(self, method, parts, body):
+        svc = self.svc
+        if parts == ["balance"] and method == "GET":
+            st = svc.status()
+            if not st["ibsng_ok"]:
+                return 503, {"detail": "ibsng unreachable"}
+            return 200, {"deposit": "" if st["deposit"] is None
+                         else str(st["deposit"])}
+        if parts == ["users"]:
+            if method == "POST":
+                enabled = _enabled_from(body)
+                view = svc.create_user(
+                    username=str(body.get("username", "") or ""),
+                    password=str(body.get("password", "") or ""),
+                    group_name=str(body.get("group_name", "") or ""),
+                    traffic_bytes=int(body.get("traffic_bytes", 0) or 0),
+                    expire_unix=int(body.get("expire_unix", 0) or 0),
+                    expire_days=int(body.get("expire_days", 0) or 0),
+                    telegram_id=str(body.get("telegram_id", "") or ""),
+                    comment=str(body.get("comment", "") or ""),
+                    enabled=True if enabled is None else enabled)
+                return 201, view
+            if method == "GET":
+                views = []
+                for rec in svc.store.list_users():
+                    try:
+                        views.append(svc.get_user_view(rec["username"]))
+                    except NotFound:
+                        continue
+                return 200, {"users": views, "total": len(views)}
+        if len(parts) >= 2 and parts[0] == "users":
+            username = parts[1]
+            if len(parts) == 2:
+                if method == "GET":
+                    return 200, svc.get_user_view(username)
+                if method == "PUT":
+                    view = svc.update_user(
+                        username,
+                        traffic_bytes=(int(body["traffic_bytes"])
+                                       if "traffic_bytes" in body else None),
+                        expire_unix=(int(body["expire_unix"])
+                                     if "expire_unix" in body else None),
+                        expire_days=(int(body["expire_days"])
+                                     if "expire_days" in body else None),
+                        enabled=_enabled_from(body),
+                        comment=(str(body["comment"])
+                                 if "comment" in body else None),
+                        telegram_id=(str(body["telegram_id"])
+                                     if "telegram_id" in body else None))
+                    return 200, view
+                if method == "DELETE":
+                    svc.delete_user(username)
+                    return 200, {"detail": "deleted"}
+            if len(parts) == 3 and method == "POST":
+                action = parts[2]
+                if action == "enable":
+                    return 200, svc.set_enabled(username, True,
+                                                source="shop")
+                if action == "disable":
+                    return 200, svc.set_enabled(username, False,
+                                                source="shop")
+                if action == "reset-usage":
+                    return 200, svc.reset_usage(username)
+                if action == "rotate":
+                    return 200, svc.rotate_password(
+                        username,
+                        str(body.get("password", "") or ""))
+        return 404, {"detail": "route not found"}
