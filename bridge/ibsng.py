@@ -149,6 +149,26 @@ class IBSngClient:
             raise
         return _parse_user_info(info)
 
+    def get_user_password(self, username: str) -> str | None:
+        """The user's current password as stored in IBSng, or None.
+
+        Used only when adopting a pre-existing user, so the shop can
+        deliver the credentials the customer already has. The value is
+        never logged.
+        """
+        try:
+            info = self.call("user.getUserInfo", normal_username=username)
+        except IBSngError as e:
+            if e.is_not_found:
+                return None
+            raise
+        if not isinstance(info, dict) or not info:
+            return None
+        _uid, data = next(iter(info.items()))
+        attrs = (data or {}).get("attrs", {}) or {}
+        pw = attrs.get("normal_password")
+        return str(pw) if pw else None
+
     def get_user_by_id(self, user_id: int) -> dict | None:
         try:
             info = self.call("user.getUserInfo", user_id=str(user_id))

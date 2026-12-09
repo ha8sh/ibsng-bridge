@@ -46,6 +46,15 @@ class Store:
         self._lock = threading.Lock()
         with self._lock:
             self._conn.executescript(_SCHEMA)
+            cols = [r["name"] for r in self._conn.execute(
+                "PRAGMA table_info(users)").fetchall()]
+            if "source" not in cols:
+                # 'bridge' = created by the bridge; 'adopted' = a
+                # pre-existing IBSng user registered from the panel,
+                # waiting to be claimed by a shop order.
+                self._conn.execute(
+                    "ALTER TABLE users ADD COLUMN source "
+                    "TEXT NOT NULL DEFAULT 'bridge'")
             self._conn.commit()
 
     # -- users ------------------------------------------------------------

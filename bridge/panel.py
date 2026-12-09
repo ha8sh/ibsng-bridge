@@ -122,6 +122,7 @@ class Panel:
                    "<a href='/panel/'>داشبورد</a>"
                    "<a href='/panel/users'>کاربرها</a>"
                    "<a href='/panel/create'>ساخت کاربر</a>"
+                   "<a href='/panel/adopt'>اتصال یوزر موجود</a>"
                    "<a href='/panel/settings'>تنظیمات</a>"
                    "<a href='/panel/logs'>لاگ عملیات</a>"
                    "<a href='/panel/logout'>خروج</a>"
@@ -180,6 +181,10 @@ class Panel:
                 if method == "GET":
                     return 200, self._create_page(session), {}
                 return self._do_create(session, form)
+            if parts == ["adopt"]:
+                if method == "GET":
+                    return 200, self._adopt_page(session), {}
+                return self._do_adopt(session, form)
             if parts == ["settings"]:
                 if method == "GET":
                     return 200, self._settings_page(session), {}
@@ -346,6 +351,35 @@ class Panel:
             return 200, self._create_page(session, e.detail), {}
         except ValueError:
             return 200, self._create_page(session, "عددها نامعتبرند."), {}
+        return 302, "", {"Location": "/panel/users"}
+
+    def _adopt_page(self, session: str, error: str = "") -> str:
+        err = f"<div class='flash err'>{esc(error)}</div>" if error else ""
+        body = f"""
+{err}
+<div class='card'><h2>اتصال یوزر موجود IBSng به بات</h2>
+<p class='muted'>یوزری که قبلاً دستی در IBSng ساخته شده را اینجا ثبت
+کنید؛ هیچ تغییری در IBSng داده نمی‌شود (رمز، انقضا، سقف و مصرف فعلی
+حفظ می‌شود). بعد در پنل AmoBot برای همان مشتری یک سفارش دستی با همان
+نام کاربری ثبت کنید تا سرویس به حساب بات او وصل شود. اگر آی‌دی عددی
+تلگرام مشتری را وارد کنید، اتصال فقط برای همان مشتری انجام می‌شود.</p>
+<form method='post' action='/panel/adopt'>
+<input type='hidden' name='_csrf' value='{self.csrf(session)}'>
+<label>نام کاربری موجود در IBSng</label>
+<input name='username' class='ltr' required>
+<label>آی‌دی عددی تلگرام مشتری (اختیاری)</label>
+<input name='telegram_id' class='ltr' placeholder="38005121">
+<p><button type='submit'>ثبت اتصال</button></p>
+</form></div>"""
+        return self.page("اتصال یوزر موجود", body, session)
+
+    def _do_adopt(self, session, form):
+        try:
+            self.svc.adopt_user(
+                form.get("username", ""),
+                telegram_id=form.get("telegram_id", "").strip())
+        except BridgeError as e:
+            return 200, self._adopt_page(session, e.detail), {}
         return 302, "", {"Location": "/panel/users"}
 
     # -- settings -------------------------------------------------------------

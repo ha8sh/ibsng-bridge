@@ -120,6 +120,45 @@ class Service:
         return 0
 
     # -- operations ---------------------------------------------------------
+    def adopt_user(self, username: str, telegram_id: str = "") -> dict:
+        """Register a pre-existing IBSng user so a shop order can
+        claim it (see the claim path in create_user).
+
+        Nothing in IBSng is changed: group, password, expiry, credit
+        and accumulated usage are read as-is; the traffic cap is taken
+        from the s3 agent (limits.map) when one is set there.
+        """
+        username = (username or "").strip()
+        if not patterns.valid_username(username):
+            raise BadRequest(f"invalid username: {username}")
+        if self.store.get_user(username) is not None:
+            raise Taken("user is already managed by the bridge")
+        ibs = self.ibsng()
+        info = ibs.get_user_by_username(username)
+        if info is None:
+            raise NotFound("user not found in IBSng")
+        group = info.get("group_name") or ""
+        known = self.cfg.data.get("groups") or []
+        if known and group not in known:
+            raise BadRequest(
+                f"user is in group {group}, which is not enabled in "
+                "the bridge settings")
+        usage = self.agent().get_usage(username) or {}
+        cap = int(usage.get("cap_bytes") or 0)
+        self.store.upsert_user(
+            username=username,
+            user_id=int(info["user_id"]),
+            password=ibs.get_user_password(username) or "",
+            group_name=group,
+            cap_bytes=cap,
+            expire_unix=int(info.get("nearest_exp_date_epoch") or 0),
+            telegram_id=str(telegram_id or ""),
+            comment="adopted from IBSng",
+            lock_source="panel" if info.get("locked") else "",
+            source="adopted")
+        self.store.log("adopt", username, f"group={group} cap={cap}")
+        return self.get_user_view(username)
+
     def create_user(self, *, username: str = "", password: str = "",
                     group_name: str = "", traffic_bytes: int = 0,
                     expire_unix: int = 0, expire_days: int = 0,
@@ -144,6 +183,28 @@ class Service:
             password = self._generate_password()
 
         ibs = self.ibsng()
+
+        # Claim path: a pre-existing IBSng user that the admin adopted
+        # from the bridge panel is attached to this order instead of
+        # being created. Password, expiry and usage stay untouched.
+        record = self.store.get_user(username)
+        if record and record.get("source") == "adopted":
+            bound = record.get("telegram_id") or ""
+            if bound and telegram_id and bound != str(telegram_id):
+                raise Taken("username taken")
+            fields = {"user_id": record["user_id"], "source": "bridge"}
+            if telegram_id:
+                fields["telegram_id"] = str(telegram_id)
+            if comment:
+                fields["comment"] = comment
+            if not record.get("cap_bytes") and traffic_bytes:
+                fields["cap_bytes"] = int(traffic_bytes)
+                self.agent().set_cap(username, int(traffic_bytes))
+            self.store.upsert_user(username=username, **fields)
+            self.store.log("claim", username,
+                           "adopted user claimed by shop order")
+            return self.get_user_view(username)
+
         if ibs.get_user_by_username(username) is not None:
             raise Taken("username taken")
         try:
