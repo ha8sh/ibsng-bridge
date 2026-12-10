@@ -403,6 +403,14 @@ class Panel:
         flash = ("<div class='flash'>تنظیمات ذخیره شد.</div>"
                  if saved else "")
         groups_text = "\n".join(cfg.get("groups") or [])
+        limits = cfg.get("session_limits") or {}
+        sl_rows = "".join(
+            f"<tr><td class='ltr'>{esc(g)}</td>"
+            f"<td><input type='hidden' name='slg_{i}' value='{esc(g)}'>"
+            f"<input name='sl_{i}' type='number' min='0' class='ltr' "
+            f"value='{esc(limits.get(g, ''))}' "
+            f"placeholder='بدون محدودیت'></td></tr>"
+            for i, g in enumerate(cfg.get("groups") or []))
         body = f"""
 {flash}
 <form method='post' action='/panel/settings'>
@@ -429,6 +437,17 @@ class Panel:
 <label>فاصله بررسی (ثانیه)</label><input name='watcher_interval' class='ltr' value='{esc(wat['interval_seconds'])}'>
 <label><input type='checkbox' name='watcher_enabled' style='width:auto' {'checked' if wat.get('enabled', True) else ''}> واچر فعال باشد (قفل خودکار با رد شدن سقف)</label>
 </div>
+<div class='card'><h2>محدودیت سشن هم‌زمان (فقط پایش و هشدار)</h2>
+<p class='muted'>برای هر گروه، حداکثر تعداد اتصال هم‌زمان هر کاربر را
+تعیین کنید. این قابلیت فقط پایش می‌کند: اگر کاربری از حد رد شود، یک
+رویداد و هشدار ادمین ثبت می‌شود و هیچ‌وقت کاربر قفل یا قطع نمی‌شود.
+خالی یا ۰ یعنی بدون محدودیت. تغییرات از بررسی بعدی واچر (چند دقیقه)
+بدون نیاز به ری‌استارت اعمال می‌شود.</p>
+<label>یک عدد برای همه‌ی گروه‌ها (خالی = هر گروه جدا؛ ۰ = حذف همه‌ی محدودیت‌ها)</label>
+<input name='sl_all' type='number' min='0' class='ltr' placeholder='مثلاً 3'>
+<table><tr><th>گروه</th><th>حداکثر سشن هم‌زمان</th></tr>
+{sl_rows or "<tr><td colspan='2' class='muted'>گروهی تعریف نشده است.</td></tr>"}
+</table></div>
 <div class='card'><h2>توکن API برای AmoBot</h2>
 <label>توکن فعلی</label><input class='ltr' readonly value='{esc(cfg.get('api_token', ''))}'>
 <label><input type='checkbox' name='regen_token' style='width:auto'> توکن تازه بساز (توکن قبلی باطل می‌شود و باید در AmoBot به‌روز شود)</label>
@@ -459,6 +478,32 @@ class Panel:
             pass
         d["groups"] = [g.strip() for g in
                        form.get("groups", "").splitlines() if g.strip()]
+        # Session limits (monitor/alert only): pairs slg_<i>/sl_<i> from
+        # the settings form; a filled sl_all applies one number to every
+        # group (0 clears all limits). Only limits >= 1 are stored;
+        # the watcher reads cfg each tick, so this applies live.
+        limits = {}
+        all_raw = form.get("sl_all", "").strip()
+        all_val = None
+        if all_raw:
+            try:
+                all_val = int(all_raw)
+            except ValueError:
+                all_val = None
+        i = 0
+        while f"slg_{i}" in form:
+            gname = form[f"slg_{i}"].strip()
+            raw = all_raw if all_val is not None else form.get(f"sl_{i}", "")
+            try:
+                val = int(str(raw).strip() or 0)
+            except ValueError:
+                val = 0
+            if gname and val >= 1:
+                limits[gname] = val
+            i += 1
+        if d["groups"]:
+            limits = {g: v for g, v in limits.items() if g in d["groups"]}
+        d["session_limits"] = limits
         d["patterns"]["username"] = form.get("pat_username", "").strip() \
             or d["patterns"]["username"]
         d["patterns"]["password"] = form.get("pat_password", "").strip() \
@@ -479,6 +524,8 @@ class Panel:
         cfg.save()
         self.svc.invalidate_clients()
         self.svc.store.log("settings", "", "panel settings updated")
+        self.svc.store.log("settings", "",
+                           f"session_limits={d['session_limits']}")
         return 200, self._settings_page(session, saved=True), {}
 
     # -- logs -------------------------------------------------------------
