@@ -9,7 +9,7 @@ Routes (base = the bridge address + /api):
   POST   /users                     create user
   GET    /users                     list users
   GET    /users/{username}          read user
-  PUT    /users/{username}          update (cap / expiry / status / note)
+  PUT    /users/{username}          update (cap / expiry / status / note / group)
   DELETE /users/{username}          delete user
   POST   /users/{username}/enable
   POST   /users/{username}/disable
@@ -58,6 +58,8 @@ class Api:
 
     def _dispatch(self, method, parts, body):
         svc = self.svc
+        if parts == ["health", "full"] and method == "GET":
+            return 200, svc.health_full()
         if parts == ["balance"] and method == "GET":
             st = svc.status()
             if not st["ibsng_ok"]:
@@ -124,13 +126,23 @@ class Api:
                         comment=(str(body["comment"])
                                  if "comment" in body else None),
                         telegram_id=(str(body["telegram_id"])
-                                     if "telegram_id" in body else None))
+                                     if "telegram_id" in body else None),
+                        group_name=(str(body["group_name"])
+                                    if "group_name" in body else None))
                     return 200, view
                 if method == "DELETE":
                     svc.delete_user(username)
                     return 200, {"detail": "deleted"}
+            if len(parts) == 3 and method == "GET":
+                if parts[2] == "sessions":
+                    return 200, svc.get_sessions(username)
+                if parts[2] == "daily":
+                    return 200, svc.get_daily(username)
             if len(parts) == 3 and method == "POST":
                 action = parts[2]
+                if action == "disconnect":
+                    return 200, svc.disconnect_user(
+                        username, body.get("session_id"))
                 if action == "enable":
                     return 200, svc.set_enabled(username, True,
                                                 source="shop")

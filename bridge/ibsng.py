@@ -96,6 +96,16 @@ class IBSngClient:
             },
             to_del_attrs=[])
 
+    def change_group(self, user_id: int, group_name: str):
+        """Move the user to another IBSng group: group_name is an
+        updateUserAttrs attr on A1.24 (verified live 2026-12-10 with a
+        throwaway user: Temp -> Temp2, no fault, user id and credentials
+        untouched)."""
+        self.call(
+            "user.updateUserAttrs", user_id=str(user_id),
+            attrs={"group_name": group_name},
+            to_del_attrs=[])
+
     def set_password(self, user_id: int, username: str, password: str):
         # Same call as set_credentials: IBSng requires normal_username to
         # accompany normal_password in every update.

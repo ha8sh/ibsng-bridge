@@ -62,3 +62,21 @@ class AgentClient:
     def reset_usage(self, username: str) -> bool:
         return self._request(
             "POST", f"/reset/{urllib.parse.quote(username)}", {}) is not None
+
+    def get_sessions(self, username: str) -> dict | None:
+        """-> {"username", "sessions": [{id, ip, since, device, ...}],
+        "online_known"} or None"""
+        return self._request(
+            "GET", f"/sessions/{urllib.parse.quote(username)}")
+
+    def get_daily(self, username: str) -> dict | None:
+        """-> {"username", "days": [{"date", "used_bytes"}]} or None"""
+        return self._request(
+            "GET", f"/daily/{urllib.parse.quote(username)}")
+
+    def disconnect(self, username: str,
+                   session_id=None) -> dict | None:
+        body = {"username": username}
+        if session_id is not None:
+            body["session_id"] = session_id
+        return self._request("POST", "/disconnect", body)

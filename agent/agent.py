@@ -11,6 +11,9 @@ caps to the bridge over a small token-authenticated HTTP API:
     POST   /caps/<user>      {"cap_bytes": N}   (0/null removes the cap)
     DELETE /caps/<user>
     POST   /reset/<user>     zero the user's accumulated usage
+    GET    /sessions/<user>  live sessions [{id, ip, since, device, ...}]
+    GET    /daily/<user>     daily usage series (last ~30 days)
+    POST   /disconnect       {"username", "session_id"?} occtl disconnect
 
 Usage sources (config "usage.mode"):
 
@@ -59,7 +62,35 @@ _caps = {}
 _cache = {"t": 0.0, "totals": {}}
 
 OCCTL_CONTAINERS = CFG.get("occtl_containers", ["ocservtu", "ocservtu2"])
-_online_cache = {"t": 0.0, "map": None}
+_online_cache = {"t": 0.0, "map": None, "raw": None}
+
+
+def _occtl_raw_sessions(runner=None):
+    """Raw occtl connected-session rows (all containers), or None when
+    occtl cannot be read at all. Cached for 20 seconds."""
+    run = runner or subprocess.run
+    now = time.time()
+    if _online_cache["raw"] is not None and now - _online_cache["t"] < 20:
+        return _online_cache["raw"]
+    rows = []
+    ok = False
+    for container in OCCTL_CONTAINERS:
+        try:
+            out = run(["docker", "exec", container, "occtl", "-j", "show",
+                       "users"], capture_output=True, text=True, timeout=10)
+            sessions = json.loads(out.stdout)
+        except Exception:
+            continue
+        ok = True
+        for s in sessions:
+            if s.get("State") == "connected" and s.get("Username") \
+                    and s.get("Username") != "(none)":
+                row = dict(s)
+                row["_container"] = container
+                rows.append(row)
+    result = rows if ok else None
+    _online_cache.update(t=now, raw=result)
+    return result
 
 
 def _occtl_sessions():
@@ -70,27 +101,113 @@ def _occtl_sessions():
     counters only land on disconnect, so this is the one live signal
     ocserv gives. Cached for 20 seconds.
     """
-    now = time.time()
-    if _online_cache["map"] is not None and now - _online_cache["t"] < 20:
-        return _online_cache["map"]
+    raw = _occtl_raw_sessions()
+    if raw is None:
+        _online_cache["map"] = None
+        return None
     counts = {}
-    ok = False
-    for container in OCCTL_CONTAINERS:
-        try:
-            out = subprocess.run(
-                ["docker", "exec", container, "occtl", "-j", "show",
-                 "users"], capture_output=True, text=True, timeout=10)
-            sessions = json.loads(out.stdout)
-        except Exception:
+    for s in raw:
+        counts[s["Username"]] = counts.get(s["Username"], 0) + 1
+    _online_cache["map"] = counts
+    return counts
+
+
+def session_details(username):
+    """Per-session detail for one user: [{id, ip, since, device, ...}]
+    from the same occtl data as the counts. None when occtl is unknown."""
+    raw = _occtl_raw_sessions()
+    if raw is None:
+        return None
+    out = []
+    for s in raw:
+        if s.get("Username") != username:
             continue
-        ok = True
-        for s in sessions:
-            name = s.get("Username")
-            if name and name != "(none)" and s.get("State") == "connected":
-                counts[name] = counts.get(name, 0) + 1
-    result = counts if ok else None
-    _online_cache.update(t=now, map=result)
-    return result
+        since = s.get("raw_connected_at") or s.get("raw_session_started_at")
+        out.append({
+            "id": s.get("ID"),
+            "ip": s.get("Remote IP", ""),
+            "local_ip": s.get("IPv4", ""),
+            "since": int(since) if since else 0,
+            "since_text": s.get("Session started at", ""),
+            "device": s.get("Device", ""),
+            "hostname": s.get("Hostname", ""),
+            "user_agent": s.get("User-Agent", ""),
+        })
+    return out
+
+
+_SAFE_NAME = re.compile(r"^[A-Za-z0-9_.\-+@]+$")
+
+
+def disconnect_sessions(username, session_id=None, runner=None):
+    """Disconnect a user's live session(s) via occtl.
+
+    With session_id: `occtl disconnect id <id>`; otherwise
+    `occtl disconnect user <name>` (all of that user's sessions).
+    Returns (ok, detail). Uses argv lists only (no shell).
+    """
+    run = runner or subprocess.run
+    if session_id is not None and str(session_id) != "":
+        if not str(session_id).isdigit():
+            return False, "invalid session_id"
+        targets = [["occtl", "disconnect", "id", str(session_id)]]
+    else:
+        if not username or not _SAFE_NAME.match(str(username)):
+            return False, "invalid username"
+        targets = [["occtl", "disconnect", "user", str(username)]]
+    done = 0
+    errors = []
+    for container in OCCTL_CONTAINERS:
+        for args in targets:
+            try:
+                out = run(["docker", "exec", container] + args,
+                          capture_output=True, text=True, timeout=10)
+            except Exception as e:  # noqa: BLE001
+                errors.append(f"{container}: {type(e).__name__}")
+                continue
+            if out.returncode == 0:
+                done += 1
+                break  # id lives on one server only; user done here too
+            errors.append((out.stderr or out.stdout or "").strip()[:120])
+    _online_cache.update(t=0.0, raw=None, map=None)  # force a re-read
+    if done:
+        return True, f"disconnected via {done} container(s)"
+    return False, "; ".join(e for e in errors if e)[:200] \
+        or "no live session found"
+
+
+_DAILY_RE = re.compile(r"^daily-(\d{4}-\d{2}-\d{2})\.log$")
+
+
+def daily_series(username, days=30, log_dir=None):
+    """Daily usage series from <log_dir>/<user>/daily-YYYY-MM-DD.log
+    files (each holds "<MB> MB", the disconnect script's daily total).
+    Returns the days present within the last `days` calendar days,
+    oldest first: [{"date": "YYYY-MM-DD", "used_bytes": N}]."""
+    base = log_dir if log_dir is not None else LOG_DIR
+    if not base or not username or "/" in username or ".." in username:
+        return []
+    udir = os.path.join(base, username)
+    if not os.path.isdir(udir):
+        return []
+    import datetime as _dt
+    cutoff = _dt.date.today() - _dt.timedelta(days=max(1, int(days)) - 1)
+    series = []
+    for name in os.listdir(udir):
+        m = _DAILY_RE.match(name)
+        if not m:
+            continue
+        try:
+            day = _dt.date.fromisoformat(m.group(1))
+        except ValueError:
+            continue
+        if day < cutoff:
+            continue
+        mb = _read_total_mb(os.path.join(udir, name))
+        series.append({"date": m.group(1),
+                       "used_bytes": int(round(mb * MB))})
+    series.sort(key=lambda e: e["date"])
+    return series
 
 
 def _load_json(path, default):
@@ -308,6 +425,30 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True, "mode": MODE})
         if not self._auth_ok():
             return self._send(401, {"detail": "unauthorized"})
+        if method == "GET" and len(parts) == 2 and parts[0] == "sessions":
+            details = session_details(parts[1])
+            if details is None:
+                return self._send(200, {"username": parts[1],
+                                        "sessions": [],
+                                        "online_known": False})
+            return self._send(200, {"username": parts[1],
+                                    "sessions": details,
+                                    "online_known": True})
+        if method == "GET" and len(parts) == 2 and parts[0] == "daily":
+            return self._send(200, {"username": parts[1],
+                                    "days": daily_series(parts[1])})
+        if method == "POST" and parts == ["disconnect"]:
+            body = self._body()
+            username = str(body.get("username", "") or "")
+            session_id = body.get("session_id")
+            ok, detail = disconnect_sessions(username, session_id)
+            if not ok and detail == "no live session found":
+                return self._send(404, {"detail": detail})
+            if not ok:
+                return self._send(400, {"detail": detail})
+            return self._send(200, {"ok": True, "username": username,
+                                    "session_id": session_id,
+                                    "detail": detail})
         totals = get_totals()
         caps = get_caps()
         online = _occtl_sessions()

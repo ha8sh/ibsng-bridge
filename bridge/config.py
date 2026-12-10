@@ -47,6 +47,14 @@ DEFAULTS = {
         "enabled": True,
         "interval_seconds": 300,
     },
+    # Optional: URL the watcher POSTs notification events to (the bot's
+    # internal notify endpoint). Empty = events accumulate in the
+    # outbox as pending and are retried every tick once a URL is set.
+    "bot_notify_url": "",
+    # Optional per-group concurrent-session limits, MONITOR/ALERT only
+    # (the watcher records a violation + admin event; it never kicks
+    # or locks for this). {"<IBSng group>": <max sessions>}; {} = off.
+    "session_limits": {},
 }
 
 
