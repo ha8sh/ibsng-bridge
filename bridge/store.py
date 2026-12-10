@@ -36,6 +36,28 @@ CREATE TABLE IF NOT EXISTS kv (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS notifications (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts          INTEGER NOT NULL,
+    kind        TEXT NOT NULL,       -- warn80 / exp3 / lock / sesslimit
+    username    TEXT NOT NULL DEFAULT '',
+    dedupe_key  TEXT NOT NULL UNIQUE,
+    payload     TEXT NOT NULL DEFAULT '{}',  -- JSON event body
+    status      TEXT NOT NULL DEFAULT 'pending',  -- pending / sent
+    attempts    INTEGER NOT NULL DEFAULT 0,
+    last_error  TEXT NOT NULL DEFAULT '',
+    sent_at     INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS session_violations (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts          INTEGER NOT NULL,
+    username    TEXT NOT NULL,
+    group_name  TEXT NOT NULL DEFAULT '',
+    sessions    INTEGER NOT NULL DEFAULT 0,
+    sess_limit  INTEGER NOT NULL DEFAULT 0,
+    day         TEXT NOT NULL,
+    UNIQUE(username, day)
+);
 """
 
 
@@ -114,7 +136,92 @@ class Store:
                 (limit,)).fetchall()
         return [dict(r) for r in rows]
 
+    # -- notification outbox --------------------------------------------------
+    def enqueue_notification(self, kind: str, username: str,
+                             dedupe_key: str, payload: dict) -> bool:
+        """Insert a pending notification unless its dedupe key already
+        exists. Returns True when a new row was created."""
+        import json as _json
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT OR IGNORE INTO notifications "
+                "(ts, kind, username, dedupe_key, payload) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (int(time.time()), kind, username, dedupe_key,
+                 _json.dumps(payload, ensure_ascii=False)))
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def pending_notifications(self, limit: int = 50) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM notifications WHERE status='pending' "
+                "ORDER BY id LIMIT ?", (limit,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def mark_notification_sent(self, notif_id: int):
+        with self._lock:
+            self._conn.execute(
+                "UPDATE notifications SET status='sent', sent_at=?, "
+                "attempts=attempts+1 WHERE id=?",
+                (int(time.time()), notif_id))
+            self._conn.commit()
+
+    def mark_notification_attempt(self, notif_id: int, error: str = ""):
+        with self._lock:
+            self._conn.execute(
+                "UPDATE notifications SET attempts=attempts+1, "
+                "last_error=? WHERE id=?", (error[:200], notif_id))
+            self._conn.commit()
+
+    def count_notifications(self, status: str = "") -> int:
+        with self._lock:
+            if status:
+                row = self._conn.execute(
+                    "SELECT COUNT(*) AS n FROM notifications "
+                    "WHERE status=?", (status,)).fetchone()
+            else:
+                row = self._conn.execute(
+                    "SELECT COUNT(*) AS n FROM notifications").fetchone()
+        return int(row["n"])
+
+    # -- session-limit violations (monitor only) ------------------------------
+    def record_violation(self, username: str, group_name: str,
+                         sessions: int, sess_limit: int,
+                         day: str) -> bool:
+        """One violation row per user per day. True when newly recorded."""
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT OR IGNORE INTO session_violations "
+                "(ts, username, group_name, sessions, sess_limit, day) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (int(time.time()), username, group_name, int(sessions),
+                 int(sess_limit), day))
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def list_violations(self, limit: int = 100) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM session_violations ORDER BY id DESC "
+                "LIMIT ?", (limit,)).fetchall()
+        return [dict(r) for r in rows]
+
     # -- kv (counters etc.) ---------------------------------------------------
+    def get_kv(self, key: str, default: str = "") -> str:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT value FROM kv WHERE key=?", (key,)).fetchone()
+        return row["value"] if row else default
+
+    def set_kv(self, key: str, value: str):
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO kv (key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, str(value)))
+            self._conn.commit()
+
     def next_counter(self, key: str = "user_counter",
                      start: int = 1) -> int:
         with self._lock:

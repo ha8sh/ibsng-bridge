@@ -310,7 +310,8 @@ class Service:
                     expire_days: int | None = None,
                     enabled: bool | None = None,
                     comment: str | None = None,
-                    telegram_id: str | None = None) -> dict:
+                    telegram_id: str | None = None,
+                    group_name: str | None = None) -> dict:
         record = self.store.get_user(username)
         info = self.ibsng().get_user_by_username(username)
         if info is None and record is None:
@@ -318,6 +319,24 @@ class Service:
         user_id = info["user_id"] if info else record["user_id"]
         fields = {}
         renewed = False
+        if group_name is not None:
+            # A renewal on another plan (AmoBot fork P4): move the user to
+            # the new plan's group. Same group is a no-op; an unknown one
+            # is refused like a create's. The cap lives on the agent keyed
+            # by username, so it follows the user untouched.
+            known = self.cfg.data.get("groups") or []
+            if known and group_name not in known:
+                raise BadRequest(f"unknown group: {group_name}")
+            current = (info or {}).get("group_name") or \
+                (record or {}).get("group_name", "")
+            if group_name != current:
+                if info is None:
+                    raise BadRequest(
+                        "user is not in IBSng; cannot change its group")
+                self.ibsng().change_group(user_id, group_name)
+                fields["group_name"] = group_name
+                self.store.log("group", username,
+                               f"{current} -> {group_name}")
         if traffic_bytes is not None:
             fields["cap_bytes"] = int(traffic_bytes)
             self.agent().set_cap(username, int(traffic_bytes))
@@ -416,6 +435,62 @@ class Service:
         self.agent().delete_cap(username)
         self.store.delete_user(username)
         self.store.log("delete", username, "")
+
+    # -- sessions / daily / disconnect (via the s3 agent) -------------------
+    def get_sessions(self, username: str) -> dict:
+        if self.store.get_user(username) is None:
+            raise NotFound("user not found")
+        data = self.agent().get_sessions(username)
+        if data is None:
+            return {"username": username, "sessions": [],
+                    "online_known": False}
+        return data
+
+    def get_daily(self, username: str) -> dict:
+        if self.store.get_user(username) is None:
+            raise NotFound("user not found")
+        data = self.agent().get_daily(username)
+        if data is None:
+            return {"username": username, "days": []}
+        return data
+
+    def disconnect_user(self, username: str, session_id=None) -> dict:
+        if self.store.get_user(username) is None and \
+                self.ibsng().get_user_by_username(username) is None:
+            raise NotFound("user not found")
+        result = self.agent().disconnect(username, session_id)
+        if result is None:
+            raise BridgeError("agent unreachable or session not found")
+        self.store.log("disconnect", username,
+                       f"session_id={session_id or ''}")
+        return result
+
+    def health_full(self) -> dict:
+        st = self.status()
+        watcher_health = {}
+        try:
+            import json as _json
+            watcher_health = _json.loads(
+                self.store.get_kv("watcher_health", "{}") or "{}")
+        except Exception:
+            watcher_health = {}
+        try:
+            last_run = int(self.store.get_kv("watcher_last_run", "0") or 0)
+        except ValueError:
+            last_run = 0
+        return {
+            "ok": bool(st["ibsng_ok"]),
+            "ibsng_ok": st["ibsng_ok"],
+            "deposit": st["deposit"],
+            "agent_configured": st["agent_configured"],
+            "agent_ok": st["agent_ok"],
+            "agent": st["agent"],
+            "watcher_last_run": last_run,
+            "watcher_health": watcher_health,
+            "notifications_pending": self.store.count_notifications(
+                "pending"),
+            "users": st["users"],
+        }
 
     # -- status -------------------------------------------------------------
     def status(self) -> dict:
