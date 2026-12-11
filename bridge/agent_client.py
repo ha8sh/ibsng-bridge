@@ -24,7 +24,8 @@ class AgentClient:
     def configured(self) -> bool:
         return bool(self.url)
 
-    def _request(self, method: str, path: str, body: dict | None = None):
+    def _request(self, method: str, path: str, body: dict | None = None,
+                 timeout: float | None = None):
         if not self.configured:
             return None
         data = json.dumps(body).encode() if body is not None else None
@@ -34,7 +35,8 @@ class AgentClient:
         if data is not None:
             req.add_header("Content-Type", "application/json")
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            with urllib.request.urlopen(
+                    req, timeout=self.timeout if timeout is None else timeout) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except (urllib.error.URLError, OSError, json.JSONDecodeError):
             return None
@@ -64,8 +66,12 @@ class AgentClient:
             "POST", f"/reset/{urllib.parse.quote(username)}", {}) is not None
 
     def get_sessions(self, username: str) -> dict | None:
-        """-> {"username", "sessions": [{id, ip, since, device, ...}],
-        "online_known"} or None"""
+        """-> {"username", "sessions": [{id, ip, local_ip,
+        since (unix int), since_text, device, hostname, user_agent,
+        vhost, rx_bytes (int), tx_bytes (int)}], "online_known"}
+        or None. Session objects pass through from the agent
+        untouched; rx_bytes is received from the client and
+        tx_bytes is sent to the client (raw occtl RX/TX)."""
         return self._request(
             "GET", f"/sessions/{urllib.parse.quote(username)}")
 
@@ -73,6 +79,16 @@ class AgentClient:
         """-> {"username", "days": [{"date", "used_bytes"}]} or None"""
         return self._request(
             "GET", f"/daily/{urllib.parse.quote(username)}")
+
+    def get_daily_all(self) -> dict | None:
+        """-> {"users": {username: [{"date", "used_bytes"}, ...]}}
+        with every daily file the agent currently has (no day
+        window), or None. Feeds the usage collector's Cisco
+        backfill; archived pre-reset periods are not included.
+        The agent scans ~1000 user directories for this, which takes
+        well over the ordinary 6 s budget — hence the long timeout;
+        it is a rare backfill call, never a hot path."""
+        return self._request("GET", "/daily-all", timeout=180.0)
 
     def disconnect(self, username: str,
                    session_id=None) -> dict | None:

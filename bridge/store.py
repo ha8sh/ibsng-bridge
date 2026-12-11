@@ -77,6 +77,17 @@ class Store:
                 self._conn.execute(
                     "ALTER TABLE users ADD COLUMN source "
                     "TEXT NOT NULL DEFAULT 'bridge'")
+            if "term_days" not in cols:
+                # Length of the current period in days (0 = unknown /
+                # no term). The shop needs the pending term's length
+                # itself; deriving it from expire_unix - created_at
+                # breaks for adopted users, whose created_at is the
+                # adoption time, not the period start (Arman1339,
+                # 2026-12-11: a 90-day manual renewal read back as
+                # ~9 days and round-tripped into fake renewals).
+                self._conn.execute(
+                    "ALTER TABLE users ADD COLUMN term_days "
+                    "INTEGER NOT NULL DEFAULT 0")
             self._conn.commit()
 
     # -- users ------------------------------------------------------------

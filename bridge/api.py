@@ -16,6 +16,8 @@ Routes (base = the bridge address + /api):
   POST   /users/{username}/reset-usage
   POST   /users/{username}/rotate   set a fresh password ({{secret}})
   GET    /balance                   bridge admin deposit in IBSng
+  GET    /collector/totals          bulk Cisco totals (usage-collector)
+  GET    /collector/daily-all       bulk Cisco daily history (backfill)
 """
 from __future__ import annotations
 
@@ -60,6 +62,10 @@ class Api:
         svc = self.svc
         if parts == ["health", "full"] and method == "GET":
             return 200, svc.health_full()
+        if parts == ["collector", "totals"] and method == "GET":
+            return 200, svc.collector_totals()
+        if parts == ["collector", "daily-all"] and method == "GET":
+            return 200, svc.collector_daily_all()
         if parts == ["balance"] and method == "GET":
             st = svc.status()
             if not st["ibsng_ok"]:

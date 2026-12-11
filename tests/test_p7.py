@@ -84,7 +84,14 @@ def test_agent():
              "Remote IP": "1.2.3.4", "IPv4": "10.0.0.9",
              "Device": "vpns1", "Hostname": "android",
              "User-Agent": "AnyConnect", "raw_connected_at": 1700000000,
-             "Session started at": "2026-01-01 00:00"},
+             "Session started at": "2026-01-01 00:00",
+             "vhost": "vpn.example", "RX": "123456", "TX": 7890},
+            # garbage / null counters and vhost -> 0 / ""
+            {"Username": "alice", "State": "connected", "ID": 44,
+             "Remote IP": "1.2.3.5", "IPv4": "10.0.0.11",
+             "raw_connected_at": 1700000200,
+             "vhost": None, "RX": "garbage", "TX": None},
+            # vhost/RX/TX missing entirely -> "" / 0 / 0
             {"Username": "bob", "State": "connected", "ID": 43,
              "Remote IP": "5.6.7.8", "IPv4": "10.0.0.10",
              "raw_connected_at": 1700000100}]
@@ -101,10 +108,39 @@ def test_agent():
     agent._online_cache.update(t=0.0, raw=None, map=None)
     # _occtl_raw_sessions and disconnect_sessions accept a runner.
     raw = agent._occtl_raw_sessions(runner=fake_run)
-    check("occtl raw rows parsed", raw is not None and len(raw) == 2)
+    check("occtl raw rows parsed", raw is not None and len(raw) == 3)
     det = [s for s in raw if s["Username"] == "alice"]
     check("session row carries id/ip/device fields",
           det and det[0]["ID"] == 42 and det[0]["Remote IP"] == "1.2.3.4")
+
+    # session_details reads the cached raw rows above (no runner arg)
+    alice = agent.session_details("alice")
+    check("session_details: exact session object shape",
+          alice is not None and len(alice) == 2 and alice[0] == {
+              "id": 42, "ip": "1.2.3.4", "local_ip": "10.0.0.9",
+              "since": 1700000000, "since_text": "2026-01-01 00:00",
+              "device": "vpns1", "hostname": "android",
+              "user_agent": "AnyConnect", "vhost": "vpn.example",
+              "rx_bytes": 123456, "tx_bytes": 7890})
+    check("session_details: rx/tx parsed to int (str and int inputs)",
+          isinstance(alice[0]["rx_bytes"], int)
+          and isinstance(alice[0]["tx_bytes"], int))
+    check("session_details: garbage/null RX/TX/vhost -> 0/0/''",
+          alice[1]["rx_bytes"] == 0 and alice[1]["tx_bytes"] == 0
+          and alice[1]["vhost"] == "")
+    bob = agent.session_details("bob")
+    check("session_details: missing RX/TX/vhost -> 0/0/''",
+          bob is not None and len(bob) == 1
+          and bob[0]["rx_bytes"] == 0 and bob[0]["tx_bytes"] == 0
+          and bob[0]["vhost"] == "")
+    check("session_details: unknown user -> []",
+          agent.session_details("nobody") == [])
+    check("rx/tx parser: whitespace ok, empty/float-str/list -> 0",
+          agent._int_or_zero(" 42 ") == 42
+          and agent._int_or_zero("") == 0
+          and agent._int_or_zero("12.5") == 0
+          and agent._int_or_zero([]) == 0
+          and agent._int_or_zero(None) == 0)
 
     ok, detail = agent.disconnect_sessions("alice", runner=fake_run)
     check("disconnect user ok", ok)

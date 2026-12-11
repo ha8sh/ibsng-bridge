@@ -74,6 +74,16 @@ panel password, agent token). Then:
   pre-existing exposure of the IBSng install, unrelated to this bridge;
   the bridge itself only needs it reachable from s0.
 
+## Collector bulk feeds (P25)
+
+For the usage-collector's calendar charts, the agent exposes
+`GET /daily-all` (every user's daily series, all files present;
+periods archived on reset are excluded) and the bridge re-exposes
+bulk Cisco data behind the usual bearer auth:
+`GET /api/collector/totals` (`{users:{name:{used_bytes,cap_bytes}}}`,
+all agent users, 503 when the agent is unreachable) and
+`GET /api/collector/daily-all`.
+
 ## Known limitations
 
 * ocserv usage is logged **on disconnect**, so a single long session

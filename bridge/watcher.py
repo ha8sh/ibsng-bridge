@@ -16,6 +16,11 @@ The watcher also (all best-effort, none of it can break the quota loop):
     bot_notify_url — unset URL or a failed POST leaves them pending;
   * monitors per-group concurrent-session limits in ALERT-ONLY mode
     (records a violation + admin event, never kicks or locks);
+  * adopts manual IBSng renewals/group changes into the registry
+    for users near or past their registry expiry (bounded window
+    and per-tick cap, so IBSng is not hammered), before the exp3
+    warning is judged — a hand-renewed customer must not get an
+    expiry warning for the old date even if nobody viewed them;
   * records a health heartbeat (last run + IBSng/agent reachability)
     into the store kv for GET /api/health/full.
 """
@@ -122,11 +127,30 @@ class Watcher(threading.Thread):
         now = int(time.time())
         today = time.strftime("%Y-%m-%d", time.localtime(now))
         limits = cfg.get("session_limits") or {}
+        manual_syncs = 0
         for record in self.svc.store.list_users():
             username = record["username"]
             cap = int(record.get("cap_bytes", 0))
             expire = int(record.get("expire_unix", 0) or 0)
             entry = usage_map.get(username)
+
+            # Manual-IBSng adoption sweep: only users whose registry
+            # expiry is near (exp3 judgement ahead) or recently past
+            # (hand-renewed after expiry) are asked about, at most 50
+            # per tick. Everyone else syncs on read (get_user_view).
+            if expire and now - 45 * DAY <= expire <= now + 7 * DAY \
+                    and manual_syncs < 50:
+                manual_syncs += 1
+                try:
+                    synced = self.svc.sync_manual_ibsng(username)
+                except Exception as e:  # noqa: BLE001 - never break tick
+                    self.svc.store.log(
+                        "manual_sync_error", username,
+                        f"{type(e).__name__}: {e}"[:200])
+                    synced = None
+                if synced:
+                    record = synced
+                    expire = int(record.get("expire_unix", 0) or 0)
 
             # exp3: expiry within 3 days, once per user per expiry date.
             if expire and 0 < expire - now <= 3 * DAY:

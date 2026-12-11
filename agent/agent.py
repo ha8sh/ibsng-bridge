@@ -10,9 +10,14 @@ caps to the bridge over a small token-authenticated HTTP API:
     GET    /usage/<user>
     POST   /caps/<user>      {"cap_bytes": N}   (0/null removes the cap)
     DELETE /caps/<user>
-    POST   /reset/<user>     zero the user's accumulated usage
-    GET    /sessions/<user>  live sessions [{id, ip, since, device, ...}]
+    POST   /reset/<user>     zero the user's accumulated usage and
+                             archive their daily-*.log chart files
+    GET    /sessions/<user>  live sessions [{id, ip, local_ip, since,
+                             since_text, device, hostname, user_agent,
+                             vhost, rx_bytes, tx_bytes}]
     GET    /daily/<user>     daily usage series (last ~30 days)
+    GET    /daily-all        every user's daily series, all files
+                             present (usage-collector Cisco backfill)
     POST   /disconnect       {"username", "session_id"?} occtl disconnect
 
 Usage sources (config "usage.mode"):
@@ -112,9 +117,23 @@ def _occtl_sessions():
     return counts
 
 
+def _int_or_zero(value):
+    """int(value) for numeric occtl fields; 0 on missing/garbage."""
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return 0
+
+
 def session_details(username):
-    """Per-session detail for one user: [{id, ip, since, device, ...}]
-    from the same occtl data as the counts. None when occtl is unknown."""
+    """Per-session detail for one user, from the same occtl data as
+    the counts. None when occtl is unknown.
+
+    Each session: {id, ip, local_ip, since (unix int), since_text,
+    device, hostname, user_agent, vhost, rx_bytes (int), tx_bytes
+    (int)}. rx_bytes/tx_bytes are the raw occtl RX/TX counters for
+    this session (RX = received from the client, TX = sent to the
+    client); labeling happens in the UI."""
     raw = _occtl_raw_sessions()
     if raw is None:
         return None
@@ -132,6 +151,9 @@ def session_details(username):
             "device": s.get("Device", ""),
             "hostname": s.get("Hostname", ""),
             "user_agent": s.get("User-Agent", ""),
+            "vhost": s.get("vhost") or "",
+            "rx_bytes": _int_or_zero(s.get("RX")),
+            "tx_bytes": _int_or_zero(s.get("TX")),
         })
     return out
 
@@ -179,6 +201,32 @@ def disconnect_sessions(username, session_id=None, runner=None):
 _DAILY_RE = re.compile(r"^daily-(\d{4}-\d{2}-\d{2})\.log$")
 
 
+def _daily_files(udir):
+    """All top-level daily-YYYY-MM-DD.log entries of one user dir,
+    oldest first: [{"date": "YYYY-MM-DD", "used_bytes": N}].
+    Archived files live under <user>/archive/<stamp>/ and are never
+    listed here (only the top level is scanned)."""
+    import datetime as _dt
+    series = []
+    try:
+        names = os.listdir(udir)
+    except OSError:
+        return []
+    for name in names:
+        m = _DAILY_RE.match(name)
+        if not m:
+            continue
+        try:
+            _dt.date.fromisoformat(m.group(1))
+        except ValueError:
+            continue
+        mb = _read_total_mb(os.path.join(udir, name))
+        series.append({"date": m.group(1),
+                       "used_bytes": int(round(mb * MB))})
+    series.sort(key=lambda e: e["date"])
+    return series
+
+
 def daily_series(username, days=30, log_dir=None):
     """Daily usage series from <log_dir>/<user>/daily-YYYY-MM-DD.log
     files (each holds "<MB> MB", the disconnect script's daily total).
@@ -191,23 +239,34 @@ def daily_series(username, days=30, log_dir=None):
     if not os.path.isdir(udir):
         return []
     import datetime as _dt
-    cutoff = _dt.date.today() - _dt.timedelta(days=max(1, int(days)) - 1)
-    series = []
-    for name in os.listdir(udir):
-        m = _DAILY_RE.match(name)
-        if not m:
+    cutoff = (_dt.date.today()
+              - _dt.timedelta(days=max(1, int(days)) - 1)).isoformat()
+    return [e for e in _daily_files(udir) if e["date"] >= cutoff]
+
+
+def daily_all(log_dir=None):
+    """Every user's full daily series in one scan of log_dir:
+    {username: [{"date", "used_bytes"}, ...]}.
+
+    Unlike daily_series there is no day window: all daily files
+    currently present are returned, however old, so the usage
+    collector can backfill Cisco history. Note the reset archiving
+    (P17): on a usage reset the daily files move under
+    <user>/archive/<stamp>/, so this only ever sees the current
+    period's files — earlier periods are not backfilled from here.
+    Users with no daily files are omitted."""
+    base = log_dir if log_dir is not None else LOG_DIR
+    out = {}
+    if not base or not os.path.isdir(base):
+        return out
+    for name in sorted(os.listdir(base)):
+        udir = os.path.join(base, name)
+        if not os.path.isdir(udir):
             continue
-        try:
-            day = _dt.date.fromisoformat(m.group(1))
-        except ValueError:
-            continue
-        if day < cutoff:
-            continue
-        mb = _read_total_mb(os.path.join(udir, name))
-        series.append({"date": m.group(1),
-                       "used_bytes": int(round(mb * MB))})
-    series.sort(key=lambda e: e["date"])
-    return series
+        series = _daily_files(udir)
+        if series:
+            out[name] = series
+    return out
 
 
 def _load_json(path, default):
@@ -283,7 +342,46 @@ def _hassan_write_caps(caps_bytes):
     _atomic_write(LIMITS_FILE, "\n".join(lines) + ("\n" if lines else ""))
 
 
+def _archive_daily(user):
+    """Move the user's daily-*.log chart files into
+    <log_dir>/<user>/archive/<YYYYmmdd-HHMMSS>/ so the daily chart
+    restarts with the new period while the old period's history stays
+    on disk. Best-effort: a file that vanishes mid-move (the disconnect
+    script writing concurrently) is left alone, and an archive failure
+    never blocks the usage reset itself. Returns how many files moved.
+    daily_series only lists top-level daily-*.log, so archived files
+    never reappear in the chart."""
+    if not LOG_DIR or not user or "/" in user or ".." in user:
+        return 0
+    udir = os.path.join(LOG_DIR, user)
+    try:
+        names = [n for n in os.listdir(udir) if _DAILY_RE.match(n)]
+    except OSError:
+        return 0
+    if not names:
+        return 0
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    dest = os.path.join(udir, "archive", stamp)
+    suffix = 1
+    while os.path.exists(dest):
+        suffix += 1
+        dest = os.path.join(udir, "archive", f"{stamp}-{suffix}")
+    try:
+        os.makedirs(dest)
+    except OSError:
+        return 0
+    moved = 0
+    for name in names:
+        try:
+            os.replace(os.path.join(udir, name), os.path.join(dest, name))
+            moved += 1
+        except OSError:
+            pass  # vanished or being written; leave it for next reset
+    return moved
+
+
 def _hassan_reset(user):
+    _archive_daily(user)
     _atomic_write(os.path.join(LOG_DIR, user, "total.log"), "0.00 MB")
     _cache["t"] = 0.0
 
@@ -434,6 +532,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"username": parts[1],
                                     "sessions": details,
                                     "online_known": True})
+        if method == "GET" and parts == ["daily-all"]:
+            return self._send(200, {"users": daily_all()})
         if method == "GET" and len(parts) == 2 and parts[0] == "daily":
             return self._send(200, {"username": parts[1],
                                     "days": daily_series(parts[1])})
