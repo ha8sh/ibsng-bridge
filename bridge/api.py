@@ -18,6 +18,12 @@ Routes (base = the bridge address + /api):
   GET    /balance                   bridge admin deposit in IBSng
   GET    /collector/totals          bulk Cisco totals (usage-collector)
   GET    /collector/daily-all       bulk Cisco daily history (backfill)
+  GET    /session-limits            per-group session limits (monitor only)
+  PUT    /session-limits            {limits: {group: n}} and/or {all: n}
+  GET    /groups                    allowed groups + registry in-use counts
+  PUT    /groups                    {groups: [...]} replace allowed list
+  POST   /users/adopt               adopt an existing IBSng user
+  GET    /admin/users               registry list: search/filter/paginate
 """
 from __future__ import annotations
 
@@ -49,16 +55,18 @@ class Api:
             given = headers.get("X-Api-Token", "")
         return hmac.compare_digest(given, token)
 
-    def handle(self, method: str, parts: list[str], body: dict):
+    def handle(self, method: str, parts: list[str], body: dict,
+               query: dict | None = None):
         """parts = path segments after /api. Returns (status, obj)."""
         try:
-            return self._dispatch(method, parts, body or {})
+            return self._dispatch(method, parts, body or {}, query or {})
         except BridgeError as e:
             return e.status, {"detail": e.detail}
         except Exception as e:  # noqa: BLE001 - surface as 500 detail
             return 500, {"detail": f"internal error: {type(e).__name__}"}
 
-    def _dispatch(self, method, parts, body):
+    def _dispatch(self, method, parts, body, query=None):
+        query = query or {}
         svc = self.svc
         if parts == ["health", "full"] and method == "GET":
             return 200, svc.health_full()
@@ -72,6 +80,43 @@ class Api:
                 return 503, {"detail": "ibsng unreachable"}
             return 200, {"deposit": "" if st["deposit"] is None
                          else str(st["deposit"])}
+        if parts == ["session-limits"]:
+            if method == "GET":
+                return 200, svc.session_limits()
+            if method == "PUT":
+                return 200, svc.set_session_limits(
+                    limits=body.get("limits") if "limits" in body else None,
+                    apply_all=body.get("all") if "all" in body else None)
+        if parts == ["groups"]:
+            if method == "GET":
+                return 200, svc.groups_info()
+            if method == "PUT":
+                return 200, svc.set_groups(body.get("groups"))
+        if parts == ["admin", "users"] and method == "GET":
+            return 200, svc.admin_users(
+                search=str(query.get("search", "") or ""),
+                group=str(query.get("group", "") or ""),
+                status=str(query.get("status", "") or ""),
+                source=str(query.get("source", "") or ""),
+                page=query.get("page", 1),
+                per_page=query.get("per_page", 50))
+        if parts == ["users", "adopt"] and method == "POST":
+            # Before the /users/{username} patterns below, and POST
+            # only: a GET here would read as the username "adopt".
+            view = svc.adopt_user(
+                str(body.get("username", "") or ""),
+                str(body.get("telegram_id", "") or ""))
+            # Minimal answer, no password: the adopted user stays
+            # invisible to the shop until an order claims the name.
+            return 201, {
+                "username": view.get("username", ""),
+                "group_name": view.get("group_name", ""),
+                "source": "adopted",
+                "traffic_bytes": view.get("traffic_bytes", 0),
+                "expire_unix": view.get("expire_unix", 0),
+                "term_days": view.get("term_days", 0),
+                "status": view.get("status", ""),
+            }
         if parts == ["users"]:
             if method == "POST":
                 enabled = _enabled_from(body)
