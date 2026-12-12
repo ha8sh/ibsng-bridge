@@ -241,6 +241,112 @@ class AdminApiTest(unittest.TestCase):
             "POST", ["users", "adopt"], {"username": "fixture_missing"})
         self.assertEqual(status, 404)
 
+    def _stateful_ibsng(self):
+        """IBSng fake for the managed fixture_a: first_login set, a
+        stale nearest expiry, reset/set-relative recorded."""
+        outer = self
+
+        class StatefulIbsng:
+            def __init__(self):
+                self.first_login = "2026-01-01 00:00:00"
+                self.relative_days = None
+                self.resets = 0
+
+            def get_user_by_username(self, username):
+                if username == "fixture_existing":
+                    return {"user_id": 7, "group_name": "G1",
+                            "password": "fixture-pw",
+                            "first_login": "2026-01-01 00:00:00",
+                            "locked": False, "online": False,
+                            "nearest_exp_date_epoch": 1893456000,
+                            "credit": 1.0, "lock_reason": None}
+                if username != "fixture_a":
+                    return None
+                return {"user_id": 1, "group_name": "G1",
+                        "password": "fixture-pw",
+                        "first_login": self.first_login,
+                        "locked": False, "online": False,
+                        # Stale pre-reset nearest: must not win the
+                        # view once first_login is cleared.
+                        "nearest_exp_date_epoch": 1700000000,
+                        "credit": 1.0, "lock_reason": None}
+
+            def reset_first_login(self, user_id):
+                outer.assertEqual(user_id, 1)
+                self.resets += 1
+                self.first_login = None
+
+            def set_relative_expiry(self, user_id, days):
+                outer.assertEqual(user_id, 1)
+                self.relative_days = days
+
+        fake = StatefulIbsng()
+        self.svc._ibsng = fake
+        return fake
+
+    def test_reset_first_login_clears_and_keeps_term(self):
+        fake = self._stateful_ibsng()
+        self.svc.store.upsert_user(
+            username="fixture_a", user_id=1, password="fixture-pw",
+            group_name="G1", cap_bytes=1000, term_days=90,
+            expire_unix=1700000000)
+        status, body = self.api.handle(
+            "POST", ["users", "fixture_a", "reset-first-login"], {})
+        self.assertEqual(status, 200)
+        self.assertEqual(fake.resets, 1)
+        self.assertIsNone(fake.relative_days)
+        self.assertFalse(body["first_login"])
+        self.assertEqual(body["term_days"], 90)
+        # Estimate refreshed from now, stale nearest not reported.
+        self.assertGreater(body["expire_unix"], 1700000000)
+        record = self.svc.store.get_user("fixture_a")
+        self.assertEqual(record["term_days"], 90)
+        self.assertEqual(record["cap_bytes"], 1000)
+
+    def test_reset_first_login_with_expire_days_sets_period(self):
+        fake = self._stateful_ibsng()
+        self.svc.store.upsert_user(
+            username="fixture_a", user_id=1, password="fixture-pw",
+            group_name="G1", cap_bytes=1000, term_days=90,
+            expire_unix=1700000000)
+        # Shorter than the old term: must take effect, not read as
+        # the pending-term echo of update_user().
+        status, body = self.api.handle(
+            "POST", ["users", "fixture_a", "reset-first-login"],
+            {"expire_days": 30})
+        self.assertEqual(status, 200)
+        self.assertEqual(fake.relative_days, 30)
+        self.assertEqual(fake.resets, 1)
+        self.assertFalse(body["first_login"])
+        self.assertEqual(body["term_days"], 30)
+        self.assertEqual(
+            self.svc.store.get_user("fixture_a")["term_days"], 30)
+
+    def test_reset_first_login_errors(self):
+        fake = self._stateful_ibsng()
+        # In IBSng but not managed by the bridge: 404, untouched.
+        status, _ = self.api.handle(
+            "POST", ["users", "fixture_existing", "reset-first-login"],
+            {})
+        self.assertEqual(status, 404)
+        # Unknown everywhere.
+        status, _ = self.api.handle(
+            "POST", ["users", "fixture_missing", "reset-first-login"],
+            {})
+        self.assertEqual(status, 404)
+        # Managed registry row, gone from IBSng.
+        status, _ = self.api.handle(
+            "POST", ["users", "fixture_b", "reset-first-login"], {})
+        self.assertEqual(status, 404)
+        self.assertEqual(fake.resets, 0)
+        # expire_days must be a whole number in range, never coerced.
+        for days in (0, -1, 3651, 2.9, True, "30"):
+            status, _ = self.api.handle(
+                "POST", ["users", "fixture_a", "reset-first-login"],
+                {"expire_days": days})
+            self.assertEqual(status, 400, days)
+        self.assertEqual(fake.resets, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

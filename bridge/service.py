@@ -420,7 +420,8 @@ class Service:
         locked = bool(info and info["locked"])
         lock_source = (record or {}).get("lock_source", "")
         expire = (record or {}).get("expire_unix", 0)
-        if info and info.get("nearest_exp_date_epoch"):
+        if info and info.get("first_login") \
+                and info.get("nearest_exp_date_epoch"):
             # Once the user has logged in, IBSng knows the real expiry.
             # A later nearest was already adopted into the registry
             # above (manual extension); an earlier one (manual
@@ -612,6 +613,59 @@ class Service:
             raise NotFound("user not found")
         self.agent().reset_usage(username)
         self.store.log("reset_usage", username, "")
+        return self.get_user_view(username)
+
+    def reset_first_login(self, username: str,
+                          expire_days: int | None = None) -> dict:
+        """Clear first_login so the term counts from the next login.
+
+        The manual IBSng renewal procedure (ExpDates: tick Reset
+        First Login, set the relative period) as one bridge act.
+        Without ``expire_days`` only first_login is cleared and the
+        registry term stands as set (its expiry estimate refreshed
+        to now + term_days). With ``expire_days`` the relative
+        period is set in the same act — a following update carrying
+        expire_days no longer than the old term would otherwise read
+        as the pending-term echo in update_user() and keep the old
+        term. Usage, cap and lock state are untouched: this is not
+        a renewal reset of the counter (reset_usage is separate).
+
+        Only a user the bridge manages (a registry record) can be
+        reset; an IBSng user outside the registry is 404, as is a
+        registry user IBSng no longer has.
+        """
+        if expire_days is not None and (
+                isinstance(expire_days, bool)
+                or not isinstance(expire_days, int)
+                or not 1 <= expire_days <= 3650):
+            raise BadRequest(
+                "expire_days must be a whole number of days, 1..3650")
+        record = self.store.get_user(username)
+        if record is None:
+            raise NotFound("user not found")
+        info = self.ibsng().get_user_by_username(username)
+        if info is None:
+            raise NotFound("user not found")
+        user_id = info["user_id"]
+        if expire_days is not None:
+            self.ibsng().set_relative_expiry(user_id, expire_days)
+        self.ibsng().reset_first_login(user_id)
+        term = expire_days if expire_days is not None else int(
+            record.get("term_days") or 0)
+        fields = {}
+        if expire_days is not None:
+            fields["term_days"] = expire_days
+        if term:
+            # Pending-term estimate, as create/adopt record it: the
+            # real deadline is set by IBSng at the next login.
+            fields["expire_unix"] = int(time.time()) + term * 86400
+        if fields:
+            self.store.upsert_user(
+                username=username, user_id=user_id,
+                password=record.get("password", ""),
+                group_name=record.get("group_name", ""), **fields)
+        self.store.log("reset_first_login", username,
+                       f"expire_days={expire_days or ''} term_days={term}")
         return self.get_user_view(username)
 
     def delete_user(self, username: str) -> None:

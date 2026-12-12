@@ -14,6 +14,9 @@ Routes (base = the bridge address + /api):
   POST   /users/{username}/enable
   POST   /users/{username}/disable
   POST   /users/{username}/reset-usage
+  POST   /users/{username}/reset-first-login  {expire_days?} clear
+         first_login (term counts from next login; optional relative
+         period set in the same act)
   POST   /users/{username}/rotate   set a fresh password ({{secret}})
   GET    /balance                   bridge admin deposit in IBSng
   GET    /collector/totals          bulk Cisco totals (usage-collector)
@@ -202,6 +205,11 @@ class Api:
                                                 source="shop")
                 if action == "reset-usage":
                     return 200, svc.reset_usage(username)
+                if action == "reset-first-login":
+                    return 200, svc.reset_first_login(
+                        username,
+                        body.get("expire_days")
+                        if "expire_days" in body else None)
                 if action == "rotate":
                     return 200, svc.rotate_password(
                         username,
