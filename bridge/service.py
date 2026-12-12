@@ -648,6 +648,215 @@ class Service:
             return {"username": username, "days": []}
         return data
 
+    # -- admin settings / lists (shop panel, Issue #7 section A) ----------
+    # Additive only: these read/write the same config keys the bridge
+    # panel's settings form writes, with the same pruning rules. The
+    # watcher and registry semantics are untouched; session limits stay
+    # monitor/alert-only and apply from the watcher's next tick (it
+    # re-reads config every tick).
+
+    def session_limits(self) -> dict:
+        """{groups, limits, default_group, default_credit}: the allowed
+        groups and each one's concurrent-session limit (absent/0 = no
+        limit). Default group/credit ride along read-only, as context
+        for create/adopt failures in the shop panel."""
+        cfg = self.cfg.data
+        groups = list(cfg.get("groups") or [])
+        raw = cfg.get("session_limits") or {}
+        limits = {}
+        for group, value in raw.items():
+            try:
+                value = int(value or 0)
+            except (TypeError, ValueError):
+                continue
+            if value >= 1 and (not groups or group in groups):
+                limits[group] = value
+        return {
+            "groups": groups,
+            "limits": limits,
+            "default_group": cfg["ibsng"].get("default_group", ""),
+            "default_credit": cfg["ibsng"].get("default_credit", 1),
+        }
+
+    def set_session_limits(self, limits: dict | None = None,
+                           apply_all: int | None = None) -> dict:
+        """Replace the per-group limits, or apply one number to every
+        allowed group (`apply_all`; 0 clears all limits) — exactly the
+        bridge panel's sl_all semantics. Only limits >= 1 are stored,
+        pruned to the allowed groups. Monitor/alert-only, as before."""
+        groups = list(self.cfg.data.get("groups") or [])
+        if apply_all is not None:
+            try:
+                value = int(apply_all)
+            except (TypeError, ValueError):
+                raise BadRequest("session limit must be a whole number")
+            if value < 0:
+                raise BadRequest("session limit must not be negative")
+            new = {g: value for g in groups} if value >= 1 else {}
+        elif limits is not None:
+            if not isinstance(limits, dict):
+                raise BadRequest("limits must be an object")
+            new = {}
+            for group, value in limits.items():
+                group = str(group).strip()
+                if not group:
+                    continue
+                if value in (None, ""):
+                    continue  # empty = unlimited, as in the panel form
+                try:
+                    value = int(value)
+                except (TypeError, ValueError):
+                    raise BadRequest(
+                        f"session limit for {group} must be a whole number")
+                if value < 0:
+                    raise BadRequest(
+                        f"session limit for {group} must not be negative")
+                if value >= 1:
+                    new[group] = value
+            if groups:
+                new = {g: v for g, v in new.items() if g in groups}
+        else:
+            raise BadRequest("give limits or all")
+        self.cfg.data["session_limits"] = new
+        self.cfg.save()
+        self.store.log("settings", "", f"session_limits={new} (api)")
+        return self.session_limits()
+
+    def groups_info(self) -> dict:
+        """{allowed, default_group, default_credit, in_use,
+        in_use_source}: the bridge's allowed-group list plus the groups
+        registry users actually sit in, with counts. `in_use` is
+        registry-derived (IBSng group listing is not probed), so an
+        empty IBSng group is invisible here — labelled as such."""
+        in_use: dict[str, int] = {}
+        for record in self.store.list_users():
+            group = record.get("group_name") or ""
+            if group:
+                in_use[group] = in_use.get(group, 0) + 1
+        cfg = self.cfg.data
+        return {
+            "allowed": list(cfg.get("groups") or []),
+            "default_group": cfg["ibsng"].get("default_group", ""),
+            "default_credit": cfg["ibsng"].get("default_credit", 1),
+            "in_use": in_use,
+            "in_use_source": "registry",
+        }
+
+    def set_groups(self, groups) -> dict:
+        """Replace the allowed-group list (the panel settings' groups
+        field, by API): trimmed, deduped, order kept; session limits
+        pruned to the groups that remain. An empty list is refused —
+        an empty allowed list means "any group" to create/adopt, which
+        must never happen by accident from the shop panel. Existing
+        users are never re-grouped by this."""
+        if not isinstance(groups, list):
+            raise BadRequest("groups must be a list")
+        cleaned: list[str] = []
+        for group in groups:
+            group = str(group or "").strip()
+            if not group:
+                continue
+            if len(group) > 128 or any(c.isspace() for c in group):
+                raise BadRequest(f"invalid group name: {group}")
+            if group not in cleaned:
+                cleaned.append(group)
+        if not cleaned:
+            raise BadRequest("the allowed-group list must not be empty")
+        self.cfg.data["groups"] = cleaned
+        limits = self.cfg.data.get("session_limits") or {}
+        self.cfg.data["session_limits"] = {
+            g: v for g, v in limits.items() if g in cleaned}
+        self.cfg.save()
+        self.store.log("settings", "", f"groups={cleaned} (api)")
+        return self.groups_info()
+
+    def admin_users(self, *, search: str = "", group: str = "",
+                    status: str = "", source: str = "",
+                    page: int = 1, per_page: int = 50) -> dict:
+        """The shop panel's user list: registry-only filter/search/
+        paginate (adopted-unclaimed included, source="adopted"), then
+        ONE bulk agent usage call intersected with the page's rows.
+        Never a per-user IBSng or agent call — at ~1,780 users the old
+        full-view loop was ~3,560 sequential calls. IBSng-live fields
+        stay on the single-user detail view. No password ever leaves
+        in a list row."""
+        try:
+            page = max(1, int(page or 1))
+        except (TypeError, ValueError):
+            page = 1
+        try:
+            per_page = min(100, max(1, int(per_page or 50)))
+        except (TypeError, ValueError):
+            per_page = 50
+        needle = (search or "").strip().lower()
+        now = int(time.time())
+
+        def row_status(record: dict) -> str:
+            if record.get("lock_source"):
+                return "locked"
+            expire = int(record.get("expire_unix") or 0)
+            if expire and expire <= now and not record.get("term_days"):
+                return "expired"
+            return "active"
+
+        rows = []
+        for record in self.store.list_users():
+            if group and (record.get("group_name") or "") != group:
+                continue
+            if source and (record.get("source") or "bridge") != source:
+                continue
+            state = row_status(record)
+            if status:
+                wanted = "locked" if status == "disabled" else status
+                if state != wanted:
+                    continue
+            if needle and needle not in " ".join([
+                    record.get("username") or "",
+                    record.get("comment") or "",
+                    record.get("telegram_id") or ""]).lower():
+                continue
+            rows.append((record, state))
+        rows.sort(key=lambda item: (item[0].get("username") or "").lower())
+        total = len(rows)
+        page_rows = rows[(page - 1) * per_page: page * per_page]
+
+        usage_map = None
+        agent = self.agent()
+        if agent.configured and page_rows:
+            data = agent.get_all_usage()
+            if data is not None and isinstance(data.get("users"), dict):
+                usage_map = data["users"]
+
+        users = []
+        for record, state in page_rows:
+            entry = (usage_map or {}).get(record["username"])
+            known = entry is not None
+            entry = entry or {}
+            users.append({
+                "username": record["username"],
+                "group_name": record.get("group_name") or "",
+                "source": record.get("source") or "bridge",
+                "status": state,
+                "locked": bool(record.get("lock_source")),
+                "lock_source": record.get("lock_source") or "",
+                "traffic_bytes": int(record.get("cap_bytes") or 0),
+                "expire_unix": int(record.get("expire_unix") or 0),
+                "term_days": int(record.get("term_days") or 0),
+                "telegram_id": record.get("telegram_id") or "",
+                "comment": record.get("comment") or "",
+                "created_at": int(record.get("created_at") or 0),
+                "used_bytes": (int(entry.get("used_bytes") or 0)
+                               if known else None),
+                "usage_known": known,
+                "online": (bool(entry.get("online"))
+                           if known and entry.get("online_known")
+                           else None),
+                "sessions": (int(entry.get("sessions") or 0)
+                             if known else None),
+            })
+        return {"users": users, "total": total, "page": page,
+                "per_page": per_page}
+
     # -- collector bulk feeds (usage-collector, P25) ------------------------
     def collector_totals(self) -> dict:
         """Bulk cumulative totals for the usage collector's hourly
@@ -715,6 +924,9 @@ class Service:
             "agent_ok": st["agent_ok"],
             "agent": st["agent"],
             "watcher_last_run": last_run,
+            "watcher_interval_seconds": int(
+                self.cfg.data.get("watcher", {}).get(
+                    "interval_seconds", 300) or 300),
             "watcher_health": watcher_health,
             "notifications_pending": self.store.count_notifications(
                 "pending"),

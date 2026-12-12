@@ -71,7 +71,9 @@ def build_server(base_dir: str) -> ThreadingHTTPServer:
                 except json.JSONDecodeError:
                     return self._send_json(
                         400, {"detail": "invalid json"})
-                status, obj = api.handle(method, parts[1:], body)
+                query = {k: v[0] for k, v in urllib.parse
+                         .parse_qs(parsed.query).items()}
+                status, obj = api.handle(method, parts[1:], body, query)
                 return self._send_json(status, obj)
             if parts[:1] == ["panel"]:
                 form = {}
