@@ -11,6 +11,7 @@ import hmac
 import json
 import os
 import secrets as _secrets
+import threading
 
 DEFAULTS = {
     "listen": {"host": "0.0.0.0", "port": 18090},
@@ -71,6 +72,14 @@ def _deep_merge(base: dict, extra: dict) -> dict:
 class Config:
     def __init__(self, path: str):
         self.path = path
+        # The HTTP server is threaded and, since Issue #7, the shop
+        # panel writes settings through the API while the bridge panel
+        # may write too. save() serialises on this lock, and writers
+        # doing read-modify-write (Service.set_session_limits /
+        # set_groups) hold it across the whole operation so updates
+        # cannot be lost between writers. Re-entrant: save() is called
+        # while the lock is already held there.
+        self.lock = threading.RLock()
         self.data = _deep_merge(DEFAULTS, self._load())
 
     def _load(self) -> dict:
@@ -81,15 +90,30 @@ class Config:
             return {}
 
     def save(self):
-        os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
-        tmp = self.path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(self.data, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, self.path)
-        try:
-            os.chmod(self.path, 0o600)
-        except OSError:
-            pass
+        with self.lock:
+            os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
+            # Unique tmp name per writer: a fixed name raced under the
+            # threaded server (one writer replaced the tmp file out
+            # from under another -> FileNotFoundError 500s, lost
+            # updates, corruption risk).
+            tmp = (f"{self.path}.tmp.{os.getpid()}."
+                   f"{threading.get_ident()}.{_secrets.token_hex(4)}")
+            try:
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(self.data, f, ensure_ascii=False, indent=2)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp, self.path)
+            except BaseException:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
+            try:
+                os.chmod(self.path, 0o600)
+            except OSError:
+                pass
 
     # -- panel password ---------------------------------------------------
     def set_panel_password(self, password: str):
